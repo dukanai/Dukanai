@@ -51,7 +51,36 @@
     </div>
   </div>
 
-  <div id="msg"></div>
+  <div id="msg">
+    
+  </div>  <div class="box" id="authBox">
+    <h3>Login / Register</h3>
+
+    <div id="loggedOut">
+      <label>Email</label>
+      <input id="authEmail" type="email" placeholder="aap@example.com">
+      <label>Password (kam se kam 6 akshar)</label>
+      <input id="authPassword" type="password" placeholder="Password">
+      <button class="btn" onclick="loginShop()">Login karo</button>
+
+      <h3 style="margin-top:20px">Naye ho? Register karo</h3>
+      <div style="font-size:12px;color:#666;margin-bottom:10px">Upar email aur password bharo, phir yeh teen cheezein bharo.</div>
+      <label>Dukaan ka naam</label>
+      <input id="regShop" type="text" placeholder="Jaise: Sharma Kirana Store">
+      <label>Contact number (10 ank)</label>
+      <input id="regContact" type="tel" maxlength="10" placeholder="Jaise: 9876543210">
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+        <input id="regShow" type="checkbox" style="width:auto;display:inline-block;margin:0">
+        Mera number customers ko dikhao
+      </label>
+      <button class="btn" onclick="registerShop()">Register karo</button>
+    </div>
+
+    <div id="loggedIn" style="display:none">
+      <div id="whoAmI" style="margin-bottom:12px"></div>
+      <button class="btn" onclick="logoutShop()">Logout</button>
+    </div>
+  </div>
 
   <div class="box">
     <label>Dukaan ka naam</label>
@@ -378,8 +407,168 @@
         list.appendChild(row);
       });
     }
+    // ---------- Login / Register ----------
+    var AUTH_URL = SUPABASE_URL + '/auth/v1';
+    var OWNERS_URL = SUPABASE_URL + '/rest/v1/shop_owners';
+    var authToken = '';
 
-    shopName = loadShopName();
+    function authHeaders() {
+      return {
+        'apikey': SUPABASE_KEY,
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + authToken
+      };
+    }
+
+    function showLoginState() {
+      var email = '';
+      try { email = localStorage.getItem('dukaanai_email') || ''; } catch (e) {}
+      var loggedIn = authToken !== '';
+      document.getElementById('loggedOut').style.display = loggedIn ? 'none' : 'block';
+      document.getElementById('loggedIn').style.display = loggedIn ? 'block' : 'none';
+      document.getElementById('whoAmI').textContent = 'Login hai: ' + email;
+    }
+
+    function saveSession(token, email) {
+      authToken = token;
+      try {
+        localStorage.setItem('dukaanai_token', token);
+        localStorage.setItem('dukaanai_email', email);
+      } catch (e) {}
+    }
+
+    function logoutShop() {
+      authToken = '';
+      try {
+        localStorage.removeItem('dukaanai_token');
+        localStorage.removeItem('dukaanai_email');
+      } catch (e) {}
+      showLoginState();
+    }
+
+    // Login ke baad apni dukaan ki jaankari wapas laao
+    async function loadOwner() {
+      if (authToken === '') { return; }
+      try {
+        var url = OWNERS_URL + '?select=shop_name&order=created_at.desc&limit=1';
+        var res = await fetch(url, { headers: authHeaders() });
+        if (res.status === 401) {
+          logoutShop();
+          showMsg('Dobara login karo', true);
+          return;
+        }
+        if (!res.ok) { return; }
+        var rows = await res.json();
+        if (rows.length > 0) {
+          shopName = rows[0].shop_name;
+          try { localStorage.setItem('dukaanai_shop_name', shopName); } catch (e) {}
+          document.getElementById('shopName').value = shopName;
+          document.getElementById('bannerName').textContent = shopName;
+          loadShopPhoto();
+          loadItems();
+        }
+      } catch (e) {}
+    }
+
+    async function registerShop() {
+      var email = document.getElementById('authEmail').value.trim();
+      var pass = document.getElementById('authPassword').value;
+      var shop = document.getElementById('regShop').value.trim();
+      var contact = document.getElementById('regContact').value.trim();
+      var show = document.getElementById('regShow').checked;
+
+      if (email === '' || pass.length < 6) {
+        showMsg('Email likho aur kam se kam 6 akshar ka password rakho', true);
+        return;
+      }
+      if (shop === '') {
+        showMsg('Dukaan ka naam likho', true);
+        return;
+      }
+      if (!/^[0-9]{10}$/.test(contact)) {
+        showMsg('10 ank ka contact number likho', true);
+        return;
+      }
+
+      try {
+        var res = await fetch(AUTH_URL + '/signup', {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, password: pass })
+        });
+        var data = await res.json();
+        if (!res.ok || !data.access_token) {
+          showMsg('Register nahi hua. Ho sakta hai ye email pehle se register hai.', true);
+          return;
+        }
+        saveSession(data.access_token, email);
+
+        // Private jaankari (email aur number) sirf shop_owners mein
+        var ownerRes = await fetch(OWNERS_URL, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            shop_name: shop,
+            owner_email: email,
+            contact_number: contact,
+            show_contact: show
+          })
+        });
+        if (!ownerRes.ok) { throw new Error('Owner status ' + ownerRes.status); }
+
+        // Customer ko number tabhi dikhega jab shopkeeper ne tick kiya ho
+        await fetch(SHOPS_URL, {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json', 'Prefer': 'resolution=merge-duplicates' },
+          body: JSON.stringify({ shop_name: shop, public_contact: show ? contact : null })
+        });
+
+        shopName = shop;
+        try { localStorage.setItem('dukaanai_shop_name', shop); } catch (e) {}
+        document.getElementById('shopName').value = shop;
+        document.getElementById('bannerName').textContent = shop;
+        showLoginState();
+        showMsg('Register ho gaya!', false);
+        loadShopPhoto();
+        loadItems();
+      } catch (e) {
+        showMsg('Register poora nahi hua. Dobara try karo.', true);
+      }
+    }
+
+    async function loginShop() {
+      var email = document.getElementById('authEmail').value.trim();
+      var pass = document.getElementById('authPassword').value;
+      if (email === '' || pass === '') {
+        showMsg('Email aur password likho', true);
+        return;
+      }
+      try {
+        var res = await fetch(AUTH_URL + '/token?grant_type=password', {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, password: pass })
+        });
+        var data = await res.json();
+        if (!res.ok || !data.access_token) {
+          showMsg('Email ya password galat hai', true);
+          return;
+        }
+        saveSession(data.access_token, email);
+        showLoginState();
+        showMsg('Login ho gaya', false);
+        loadOwner();
+      } catch (e) {
+        showMsg('Login nahi hua. Internet check karo.', true);
+      }
+    }
+
+    try { authToken = localStorage.getItem('dukaanai_token') || ''; } catch (e) {}
+    showLoginState();
+    loadOwner();
+    
+      
+       shopName = loadShopName();
     document.getElementById('shopName').value = shopName;
     document.getElementById('bannerName').textContent = shopName || 'Dukaan ka naam likho';
     loadItems();
